@@ -15,6 +15,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -72,6 +73,11 @@ class OverviewActivity : AppCompatActivity() {
     private var dailyFigures: Map<String, SalesFigures> = emptyMap()
     private var monthlyFigures: Map<String, SalesFigures> = emptyMap()
     private var yearlyFigures: Map<String, SalesFigures> = emptyMap()
+
+    // Transactions behind the Daily block when it shows a past date (today uses the live lists)
+    private var dailyTxDate: String = ""
+    private var dailyDeviceTx: List<Map<String, Any?>> = emptyList()
+    private var dailyAccessoryTx: List<Map<String, Any?>> = emptyList()
     private val sectionStates = mutableMapOf(
         Section.CASH to SectionState.LOADING,
         Section.DAILY to SectionState.LOADING,
@@ -158,6 +164,17 @@ class OverviewActivity : AppCompatActivity() {
 
     /** One day of a branch's Running range. amount is null when the day has no End of Day report. */
     data class CashDay(val date: String, val amount: Double?)
+
+    /** One sold device or accessory for the Daily Sales breakdown. downpayment is null for Cash sales. */
+    data class SaleRow(
+        val isDevice: Boolean,
+        val name: String,
+        val specs: String,
+        val type: String,
+        val amount: Double,
+        val downpayment: Double?,
+        val time: String
+    )
 
     private enum class Section { CASH, DAILY, MONTHLY, YEARLY }
     private enum class SectionState { LOADING, CONTENT, ERROR }
@@ -485,6 +502,9 @@ class OverviewActivity : AppCompatActivity() {
                     d.await() to a.await()
                 }
                 if (date != dailyDate) return@launch  // picker moved on while loading
+                dailyDeviceTx = deviceTx
+                dailyAccessoryTx = accessoryTx
+                dailyTxDate = date
                 renderDaily(aggregateSalesByBranch(deviceTx, accessoryTx))
             } catch (e: CancellationException) {
                 throw e
@@ -766,6 +786,71 @@ class OverviewActivity : AppCompatActivity() {
             .reversed()
     }
 
+    /**
+     * Devices and accessories one branch sold on the date the Daily block shows, earliest
+     * first. Covers the same transactions aggregateSalesByBranch counts (the five recognised
+     * types). Null when no transactions are held for that date.
+     */
+    private fun salesForBranch(branch: String): List<SaleRow>? {
+        val deviceTx: List<Map<String, Any?>>
+        val accessoryTx: List<Map<String, Any?>>
+        when (dailyDate) {
+            todayDate -> { deviceTx = todayDeviceTx; accessoryTx = todayAccessoryTx }
+            dailyTxDate -> { deviceTx = dailyDeviceTx; accessoryTx = dailyAccessoryTx }
+            else -> return null
+        }
+
+        val rows = mutableListOf<SaleRow>()
+        for ((isDevice, list) in listOf(true to deviceTx, false to accessoryTx)) {
+            for (tx in list) {
+                if (branchKey(tx["userLocation"] as? String) != branch) continue
+                val type = tx["transactionType"] as? String ?: ""
+                val paymentKey = when (type) {
+                    AppConstants.TRANSACTION_TYPE_CASH -> null
+                    AppConstants.TRANSACTION_TYPE_HOME_CREDIT -> "homeCreditPayment"
+                    AppConstants.TRANSACTION_TYPE_SKYRO -> "skyroPayment"
+                    AppConstants.TRANSACTION_TYPE_SALMON -> "salmonPayment"
+                    AppConstants.TRANSACTION_TYPE_IN_HOUSE -> "inHouseInstallment"
+                    else -> continue
+                }
+                val downpayment = paymentKey?.let { key ->
+                    ((tx[key] as? Map<*, *>)?.get("downpaymentAmount") as? Number)?.toDouble() ?: 0.0
+                }
+
+                val name: String
+                val specs: String
+                if (isDevice) {
+                    name = listOf(tx["manufacturer"] as? String, tx["model"] as? String)
+                        .filter { !it.isNullOrBlank() }
+                        .joinToString(" ")
+                        .ifBlank { "Unknown device" }
+                    val memory = listOf(tx["ram"] as? String, tx["storage"] as? String)
+                        .filter { !it.isNullOrBlank() }
+                        .joinToString("/")
+                    specs = listOf(memory, tx["color"] as? String)
+                        .filter { !it.isNullOrBlank() }
+                        .joinToString(" · ")
+                } else {
+                    name = (tx["accessoryName"] as? String).orEmpty().ifBlank { "Unnamed accessory" }
+                    specs = ""
+                }
+
+                rows.add(
+                    SaleRow(
+                        isDevice = isDevice,
+                        name = name,
+                        specs = specs,
+                        type = type,
+                        amount = (tx["finalPrice"] as? Number)?.toDouble() ?: 0.0,
+                        downpayment = downpayment,
+                        time = tx["time"] as? String ?: ""
+                    )
+                )
+            }
+        }
+        return rows.sortedBy { it.time }
+    }
+
     // ============================================================================
     // END OF PART 5: AGGREGATION
     // ============================================================================
@@ -861,6 +946,120 @@ class OverviewActivity : AppCompatActivity() {
     }
 
     /**
+     * Dialog for one branch and the date the Daily block shows: Device Sales, Accessory Sales
+     * and their total, then every device and accessory sold (most recent at the bottom) with
+     * its purchase type. Built from the transactions already loaded; a snapshot of the moment
+     * it opens.
+     */
+    private fun showDailySalesBreakdown(location: StoreLocationHelper.StoreLocationOption) {
+        if (sectionStates[Section.DAILY] != SectionState.CONTENT) return
+        val sales = salesForBranch(location.name) ?: return
+        val display = StoreLocationHelper.getDisplayName(location.name)
+
+        val view = layoutInflater.inflate(R.layout.dialog_overview_daily_sales, null)
+        view.findViewById<TextView>(R.id.salesTitle).text =
+            "Daily Sales (${formatDisplayDate(dailyDate)}) — $display"
+
+        val devices = sales.filter { it.isDevice }
+        val accessories = sales.filter { !it.isDevice }
+        val deviceTotal = devices.sumOf { it.amount }
+        val accessoryTotal = accessories.sumOf { it.amount }
+        view.findViewById<TextView>(R.id.deviceSalesLabel).text = "Device Sales (${devices.size})"
+        view.findViewById<TextView>(R.id.deviceSalesValue).text = formatCurrency(deviceTotal)
+        view.findViewById<TextView>(R.id.accessorySalesLabel).text = "Accessory Sales (${accessories.size})"
+        view.findViewById<TextView>(R.id.accessorySalesValue).text = formatCurrency(accessoryTotal)
+        view.findViewById<TextView>(R.id.totalSalesValue).text = formatCurrency(deviceTotal + accessoryTotal)
+
+        val rows = view.findViewById<LinearLayout>(R.id.salesRows)
+        val emptyText = view.findViewById<TextView>(R.id.salesEmpty)
+        val scroll = view.findViewById<View>(R.id.salesScroll)
+
+        val btnDevices = view.findViewById<MaterialButton>(R.id.btnSalesDevices)
+        val btnAccessories = view.findViewById<MaterialButton>(R.id.btnSalesAccessories)
+
+        // Same selected / unselected look as the End of Day report's Detail / Summary toggle
+        fun styleToggle(button: MaterialButton, selected: Boolean) {
+            if (selected) {
+                button.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, R.color.techcity_blue)
+                )
+                button.setTextColor(ContextCompat.getColor(this, R.color.white))
+                button.strokeWidth = 0
+            } else {
+                button.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, android.R.color.transparent)
+                )
+                button.setTextColor(ContextCompat.getColor(this, R.color.techcity_blue))
+                button.strokeWidth = (1 * resources.displayMetrics.density).toInt()
+                button.strokeColor = android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, R.color.techcity_blue)
+                )
+            }
+        }
+
+        // Fill the list with either the devices or the accessories
+        fun showSales(showDevices: Boolean) {
+            styleToggle(btnDevices, showDevices)
+            styleToggle(btnAccessories, !showDevices)
+            val shown = if (showDevices) devices else accessories
+            rows.removeAllViews()
+            scroll.scrollTo(0, 0)
+            emptyText.text = if (showDevices) "No device sales" else "No accessory sales"
+            emptyText.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+            scroll.visibility = if (shown.isEmpty()) View.GONE else View.VISIBLE
+            for ((index, sale) in shown.withIndex()) {
+                val row = layoutInflater.inflate(R.layout.item_overview_daily_sale_row, rows, false)
+                row.findViewById<TextView>(R.id.saleNumber).text = "#${index + 1}"
+                row.findViewById<TextView>(R.id.saleName).text = sale.name
+                row.findViewById<TextView>(R.id.saleAmount).text = formatCurrency(sale.amount)
+                row.findViewById<TextView>(R.id.saleSpecs).text = sale.specs
+                val badge = row.findViewById<TextView>(R.id.saleTypeBadge)
+                badge.text = saleTypeLabel(sale.type)
+                badge.backgroundTintList = ContextCompat.getColorStateList(this, saleTypeColor(sale.type))
+                if (sale.downpayment != null) {
+                    row.findViewById<TextView>(R.id.saleDownpayment).text = formatCurrency(sale.downpayment)
+                    row.findViewById<View>(R.id.saleDownpaymentRow).visibility = View.VISIBLE
+                }
+                rows.addView(row)
+            }
+        }
+
+        // Devices first, unless only accessories were sold
+        btnDevices.setOnClickListener { showSales(true) }
+        btnAccessories.setOnClickListener { showSales(false) }
+        showSales(devices.isNotEmpty() || accessories.isEmpty())
+
+        AlertDialog.Builder(this)
+            .setView(view)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    /** Purchase type badge text for a transaction type. */
+    private fun saleTypeLabel(type: String): String {
+        return when (type) {
+            AppConstants.TRANSACTION_TYPE_CASH -> "CASH"
+            AppConstants.TRANSACTION_TYPE_HOME_CREDIT -> "HOME CREDIT"
+            AppConstants.TRANSACTION_TYPE_SKYRO -> "SKYRO"
+            AppConstants.TRANSACTION_TYPE_SALMON -> "SALMON"
+            AppConstants.TRANSACTION_TYPE_IN_HOUSE -> "IN-HOUSE"
+            else -> ""
+        }
+    }
+
+    /** Purchase type badge colour: the same colours as the branch card's figure rows. */
+    private fun saleTypeColor(type: String): Int {
+        return when (type) {
+            AppConstants.TRANSACTION_TYPE_CASH -> R.color.cash_dark_green
+            AppConstants.TRANSACTION_TYPE_HOME_CREDIT -> R.color.red
+            AppConstants.TRANSACTION_TYPE_SKYRO -> R.color.skyro_light_blue
+            AppConstants.TRANSACTION_TYPE_SALMON -> R.color.orange
+            AppConstants.TRANSACTION_TYPE_IN_HOUSE -> R.color.purple
+            else -> R.color.gray
+        }
+    }
+
+    /**
      * One card per active branch (sorted): Cash on Hand block, then the Daily / Monthly /
      * Yearly blocks of which at most one is expanded. Re-run whenever a section's figures or
      * state change so every card stays in sync.
@@ -901,6 +1100,15 @@ class OverviewActivity : AppCompatActivity() {
                     expandedByBranch[location.name] = next
                     TransitionManager.beginDelayedTransition(card as android.view.ViewGroup, AutoTransition().setDuration(150))
                     blocks.forEach { (s, b) -> applyExpansion(b, s == next) }
+                }
+                if (section == Section.DAILY) {
+                    // Long press the Daily block (header or expanded rows) for the sales breakdown
+                    val openBreakdown = View.OnLongClickListener {
+                        showDailySalesBreakdown(location)
+                        true
+                    }
+                    block.findViewById<View>(R.id.periodHeader).setOnLongClickListener(openBreakdown)
+                    block.findViewById<View>(R.id.periodContent).setOnLongClickListener(openBreakdown)
                 }
             }
             container.addView(card)
