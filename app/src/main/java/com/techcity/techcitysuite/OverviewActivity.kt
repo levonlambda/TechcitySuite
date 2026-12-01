@@ -14,6 +14,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -154,6 +155,9 @@ class OverviewActivity : AppCompatActivity() {
     ) {
         val isEmpty: Boolean get() = rangeStart > rangeEnd
     }
+
+    /** One day of a branch's Running range. amount is null when the day has no End of Day report. */
+    data class CashDay(val date: String, val amount: Double?)
 
     private enum class Section { CASH, DAILY, MONTHLY, YEARLY }
     private enum class SectionState { LOADING, CONTENT, ERROR }
@@ -733,6 +737,35 @@ class OverviewActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Cash ledger line for each day of [startDate, endDate] for one branch, most recent first.
+     * Uses the same document rule as aggregateSummaries: per-store documents win over legacy
+     * ones, which count only for the primary branch.
+     */
+    private fun dailyCashForBranch(branch: String, startDate: String, endDate: String): List<CashDay> {
+        if (startDate > endDate) return emptyList()
+
+        val byDate = mutableMapOf<String, Map<String, Any?>>()
+        val legacyByDate = mutableMapOf<String, Map<String, Any?>>()
+        for (doc in summaryCache) {
+            val date = doc["date"] as? String ?: continue
+            if (date < startDate || date > endDate) continue
+            val location = doc["storeLocation"] as? String
+            if (location.isNullOrBlank()) {
+                if (branch == primaryName && !legacyByDate.containsKey(date)) legacyByDate[date] = doc
+            } else if (location == branch) {
+                byDate[date] = doc
+            }
+        }
+        for ((date, doc) in legacyByDate) {
+            if (!byDate.containsKey(date)) byDate[date] = doc
+        }
+
+        return daysBetweenInclusive(startDate, endDate)
+            .map { date -> CashDay(date, byDate[date]?.let { cashFromSummary(it) }) }
+            .reversed()
+    }
+
     // ============================================================================
     // END OF PART 5: AGGREGATION
     // ============================================================================
@@ -774,6 +807,57 @@ class OverviewActivity : AppCompatActivity() {
     /** Cash on Hand figures are ready (Running computed); show them in every card. */
     private fun renderCashOnHand() {
         setSectionState(Section.CASH, SectionState.CONTENT)
+    }
+
+    /**
+     * Dialog listing each day of a branch's Running range (most recent first) with that day's
+     * cash total. Built from the figures already loaded; a snapshot of the moment it opens.
+     */
+    private fun showCashBreakdown(location: StoreLocationHelper.StoreLocationOption) {
+        if (sectionStates[Section.CASH] != SectionState.CONTENT) return
+        val running = runningByBranch[location.name] ?: return
+        val display = StoreLocationHelper.getDisplayName(location.name)
+
+        val view = layoutInflater.inflate(R.layout.dialog_overview_cash_breakdown, null)
+        val rangeText = view.findViewById<TextView>(R.id.breakdownRange)
+        val emptyText = view.findViewById<TextView>(R.id.breakdownEmpty)
+        val scroll = view.findViewById<View>(R.id.breakdownScroll)
+        val rows = view.findViewById<LinearLayout>(R.id.breakdownRows)
+        val totalText = view.findViewById<TextView>(R.id.breakdownTotal)
+
+        if (running.isEmpty) {
+            val last = latestRetrievals[location.name]
+            rangeText.visibility = View.GONE
+            scroll.visibility = View.GONE
+            emptyText.text = if (last?.recordedAt != null) {
+                "No uncollected days. Cash was last retrieved on ${formatDateTime(last.recordedAt)}."
+            } else {
+                "No uncollected days."
+            }
+            emptyText.visibility = View.VISIBLE
+            totalText.text = formatCurrency(0.0)
+        } else {
+            rangeText.text = "${formatDisplayDate(running.rangeStart)} – ${formatDisplayDate(running.rangeEnd)}"
+            for (day in dailyCashForBranch(location.name, running.rangeStart, running.rangeEnd)) {
+                val row = layoutInflater.inflate(R.layout.item_overview_cash_breakdown_row, rows, false)
+                row.findViewById<TextView>(R.id.rowDate).text = formatDisplayDate(day.date)
+                val amountText = row.findViewById<TextView>(R.id.rowAmount)
+                if (day.amount != null) {
+                    amountText.text = formatCurrency(day.amount)
+                } else {
+                    amountText.text = "No End of Day report"
+                    amountText.setTextColor(ContextCompat.getColor(this, R.color.orange))
+                }
+                rows.addView(row)
+            }
+            totalText.text = formatCurrency(running.amount)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Cash on Hand — $display")
+            .setView(view)
+            .setPositiveButton("Close", null)
+            .show()
     }
 
     /**
@@ -855,6 +939,7 @@ class OverviewActivity : AppCompatActivity() {
             missingText.visibility = View.GONE
         }
 
+        panel.setOnClickListener { showCashBreakdown(location) }
         setupSwipeToRetrieve(panel, location)
     }
 
@@ -1059,7 +1144,8 @@ class OverviewActivity : AppCompatActivity() {
     /**
      * Left swipe on a Cash on Hand card. The direction (horizontal vs. vertical) is decided
      * once per touch after the move exceeds touch slop; a vertical drag is left to the
-     * ScrollView (which then sends ACTION_CANCEL here).
+     * ScrollView (which then sends ACTION_CANCEL here). A touch that never exceeds touch slop
+     * is a tap and is passed on as a click (opens the daily breakdown).
      */
     private fun setupSwipeToRetrieve(card: View, location: StoreLocationHelper.StoreLocationOption) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -1076,6 +1162,7 @@ class OverviewActivity : AppCompatActivity() {
                     startY = event.rawY
                     decided = false
                     swiping = false
+                    view.isPressed = true
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1083,6 +1170,7 @@ class OverviewActivity : AppCompatActivity() {
                     val dy = event.rawY - startY
                     if (!decided && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         decided = true
+                        view.isPressed = false
                         swiping = abs(dx) > abs(dy)
                         if (swiping) view.parent.requestDisallowInterceptTouchEvent(true)
                     }
@@ -1090,6 +1178,8 @@ class OverviewActivity : AppCompatActivity() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    val tapped = !decided && swipedCard == null
+                    view.isPressed = false
                     val threshold = view.width * SWIPE_THRESHOLD
                     if (swiping && view.translationX <= -threshold) {
                         view.animate().translationX(-threshold).setDuration(150).start()
@@ -1099,9 +1189,11 @@ class OverviewActivity : AppCompatActivity() {
                         snapBack(view)
                     }
                     swiping = false
+                    if (tapped) view.performClick()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    view.isPressed = false
                     snapBack(view)
                     swiping = false
                     true
