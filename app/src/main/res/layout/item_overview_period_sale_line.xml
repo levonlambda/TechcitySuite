@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One purchase type line under Device Sales or Accessory Sales -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:paddingStart="16dp"
+    android:paddingTop="3dp"
+    android:paddingBottom="3dp">
+
+    <TextView
+        android:id="@+id/lineLabel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:textSize="13sp"
+        android:textColor="@color/black" />
+
+    <TextView
+        android:id="@+id/lineAmount"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:textSize="13sp"
+        android:textColor="@color/black" />
+
+    <!-- Share of the section total: same look as the branch card's percent column -->
+    <TextView
+        android:id="@+id/linePercent"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="34dp"
+        android:textSize="12sp"
+        android:textColor="@color/gray"
+        android:gravity="end"
+        android:layout_marginStart="4dp" />
+
+</LinearLayout>

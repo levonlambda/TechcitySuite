@@ -175,7 +175,7 @@ if (section == Section.DAILY) {
 }
 ```
 
-Returning `true` consumes the long press, so the header's tap (expand / collapse) does not also fire. Monthly and Yearly blocks get no long press.
+Returning `true` consumes the long press, so the header's tap (expand / collapse) does not also fire. Monthly and Yearly blocks got no long press under this plan; the same listener was later extended to them by `_plans/overview-period-sales-breakdown-dialog.md`, which opens `showPeriodSalesBreakdown` for those two blocks. That code shares this working tree and belongs to that plan.
 
 ---
 
@@ -207,7 +207,7 @@ Returning `true` consumes the long press, so the header's tap (expand / collapse
    - A Cash sale paid by GCash shows "CASH"; financed sales show a Downpayment line, including ₱0.00.
    - Pick a past date in the Daily picker, then long press: the title shows that date and the list its sales.
    - A day with only accessory sales opens on the Accessory tab; a tab with nothing sold shows its "No … sales" message.
-   - Long pressing Monthly Sales or Yearly Sales does nothing new.
+   - Long pressing Monthly Sales or Yearly Sales opens the period dialog (see `_plans/overview-period-sales-breakdown-dialog.md`), not this one.
    - With many sales, the list scrolls and the title, summary and toggle stay visible.
 
 ---
@@ -251,3 +251,4 @@ None. No Firestore documents, indexes, rules or cached-file format change. Past-
 | 6 | Per-row "Device" / "Accessory" tag removed. This one was inferred from change 3 rather than requested: the toggle already states the kind. |
 | 7 | Summary labels colour coded and amounts made bold, as in the End of Day summary. |
 | 8 | Title centred and merged with the date on one line; separate date row and the `AlertDialog` title removed. |
+| 9 | Small-screen pass: item name reduced from 14sp to 13sp; a multi-word colour shows only its last word ("Sandy Titanium" → "Titanium"); the two pill buttons replaced by a tab strip attached to the top of the list (`tabSalesDevices` / `tabSalesAccessories`, each a text plus a 2dp underline; selected is TechCity blue, the other gray over a light gray line). `MaterialButton` is no longer used. Sections above that still describe the pill toggle are superseded by this row. |

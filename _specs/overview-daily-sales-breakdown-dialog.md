@@ -58,7 +58,7 @@ The dialog is read-only and is built from the transactions the Overview has alre
      - Accessory Sales, with the number of accessories sold in brackets, and their total amount
      - Total Sales: the sum of the two, visually emphasised
    - **Transaction Detail** heading, followed by:
-     - A toggle with two buttons, **Device** and **Accessory**. The selected one is filled; the other is outlined.
+     - A toggle with two tabs, **Device** and **Accessory**. The selected one is underlined.
      - The list of the selected kind. Each item shows:
        - its number ("#1", "#2", …) on the left
        - the item: for a device, manufacturer and model, with RAM/storage and colour beneath when recorded (e.g. "6/256 · Black"); for an accessory, its name
@@ -72,7 +72,9 @@ A normal tap on the Daily Sales header continues to expand or collapse the block
 ### Visual Rules
 
 - **Summary colours** match the End of Day report's summary: the "Device Sales" label in TechCity blue, the "Accessory Sales" label in orange, and both amounts in bold black.
-- **Toggle** matches the End of Day report's Transaction Detail / Transaction Summary toggle: two rounded buttons side by side, the selected one filled blue with white text, the other outlined in blue.
+- **Toggle** is a tab strip attached to the top of the list: "Device" and "Accessory" side by side, the selected one in TechCity blue with a blue underline, the other in gray. (It first copied the End of Day report's two rounded buttons; that looked out of place on narrow phones.)
+- **Colour of a device** shows only the last word when it has several, e.g. "Sandy Titanium" shows as "Titanium".
+- **Item names** are slightly smaller than the amount so they fit narrow phones.
 - **Item number** matches the order number on the device transaction cards: small, bold, TechCity blue.
 - **Purchase type indicator** colours match the payment rows on the branch card and the badges in the transaction lists:
 

@@ -133,36 +133,64 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center"
-        android:layout_marginBottom="4dp">
+        android:baselineAligned="false">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSalesDevices"
+        <!-- Tab strip attached to the top of the list; the selected tab is underlined in code -->
+        <LinearLayout
+            android:id="@+id/tabSalesDevices"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Device"
-            android:textSize="12sp"
-            android:textAllCaps="false"
-            app:cornerRadius="20dp"
-            style="@style/Widget.MaterialComponents.Button"
-            app:backgroundTint="@color/techcity_blue"
-            android:textColor="@color/white"
-            android:layout_marginEnd="4dp" />
+            android:orientation="vertical"
+            android:clickable="true"
+            android:focusable="true"
+            android:background="?attr/selectableItemBackground">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSalesAccessories"
+            <TextView
+                android:id="@+id/tabSalesDevicesText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="Device"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp" />
+
+            <View
+                android:id="@+id/tabSalesDevicesLine"
+                android:layout_width="match_parent"
+                android:layout_height="2dp" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/tabSalesAccessories"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Accessory"
-            android:textSize="12sp"
-            android:textAllCaps="false"
-            app:cornerRadius="20dp"
-            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-            app:strokeColor="@color/techcity_blue"
-            app:strokeWidth="1dp"
-            android:textColor="@color/techcity_blue"
-            android:layout_marginStart="4dp" />
+            android:orientation="vertical"
+            android:clickable="true"
+            android:focusable="true"
+            android:background="?attr/selectableItemBackground">
+
+            <TextView
+                android:id="@+id/tabSalesAccessoriesText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="Accessory"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp" />
+
+            <View
+                android:id="@+id/tabSalesAccessoriesLine"
+                android:layout_width="match_parent"
+                android:layout_height="2dp" />
+
+        </LinearLayout>
 
     </LinearLayout>
 

@@ -15,7 +15,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.google.android.material.button.MaterialButton
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -78,6 +77,11 @@ class OverviewActivity : AppCompatActivity() {
     private var dailyTxDate: String = ""
     private var dailyDeviceTx: List<Map<String, Any?>> = emptyList()
     private var dailyAccessoryTx: List<Map<String, Any?>> = emptyList()
+
+    // End of Day documents behind the Monthly block when it shows a past month (the current
+    // month uses summaryCache)
+    private var monthlyDocsMonth: String = ""
+    private var monthlyDocs: List<Map<String, Any?>> = emptyList()
     private val sectionStates = mutableMapOf(
         Section.CASH to SectionState.LOADING,
         Section.DAILY to SectionState.LOADING,
@@ -175,6 +179,45 @@ class OverviewActivity : AppCompatActivity() {
         val downpayment: Double?,
         val time: String
     )
+
+    /** Number of sales and their total sale amount for one purchase type. */
+    data class SaleLine(val count: Int = 0, val amount: Double = 0.0) {
+        operator fun plus(other: SaleLine) = SaleLine(count + other.count, amount + other.amount)
+    }
+
+    /** Device or accessory sales of a period by purchase type, for the Monthly / Yearly breakdown. */
+    data class KindSales(
+        val cash: SaleLine = SaleLine(),
+        val homeCredit: SaleLine = SaleLine(),
+        val skyro: SaleLine = SaleLine(),
+        val salmon: SaleLine = SaleLine(),
+        val inHouse: SaleLine = SaleLine()
+    ) {
+        val count: Int
+            get() = cash.count + homeCredit.count + skyro.count + salmon.count + inHouse.count
+
+        /** Summed the same way as SalesFigures.total so the dialog matches the card. */
+        val total: Double
+            get() = cash.amount + homeCredit.amount + skyro.amount + salmon.amount + inHouse.amount
+
+        operator fun plus(other: KindSales) = KindSales(
+            cash + other.cash,
+            homeCredit + other.homeCredit,
+            skyro + other.skyro,
+            salmon + other.salmon,
+            inHouse + other.inHouse
+        )
+
+        companion object {
+            fun from(summary: DailySummaryCalculator.SalesSummary) = KindSales(
+                cash = SaleLine(summary.cashSales.count, summary.cashSales.amount),
+                homeCredit = SaleLine(summary.homeCreditSales.count, summary.homeCreditSales.amount),
+                skyro = SaleLine(summary.skyroSales.count, summary.skyroSales.amount),
+                salmon = SaleLine(summary.salmonSales.count, summary.salmonSales.amount),
+                inHouse = SaleLine(summary.inHouseSales.count, summary.inHouseSales.amount)
+            )
+        }
+    }
 
     private enum class Section { CASH, DAILY, MONTHLY, YEARLY }
     private enum class SectionState { LOADING, CONTENT, ERROR }
@@ -530,6 +573,8 @@ class OverviewActivity : AppCompatActivity() {
                     withContext(Dispatchers.IO) { fetchDailySummaries(start, end) }
                 }
                 if (month != monthlyMonth) return@launch
+                monthlyDocs = docs
+                monthlyDocsMonth = month
                 val totals = aggregateSummaries(docs, start, end)
                 renderPeriodSection(Section.MONTHLY, totals, includeToday = false)
             } catch (e: CancellationException) {
@@ -827,7 +872,9 @@ class OverviewActivity : AppCompatActivity() {
                     val memory = listOf(tx["ram"] as? String, tx["storage"] as? String)
                         .filter { !it.isNullOrBlank() }
                         .joinToString("/")
-                    specs = listOf(memory, tx["color"] as? String)
+                    // Multi-word colours ("Sandy Titanium") show only the last word
+                    val color = (tx["color"] as? String).orEmpty().trim().split(Regex("\\s+")).last()
+                    specs = listOf(memory, color)
                         .filter { !it.isNullOrBlank() }
                         .joinToString(" · ")
                 } else {
@@ -849,6 +896,70 @@ class OverviewActivity : AppCompatActivity() {
             }
         }
         return rows.sortedBy { it.time }
+    }
+
+    /**
+     * Device sales and accessory sales (in that order) of one branch for the period the
+     * Monthly or Yearly block shows, by purchase type. Uses the same inputs as the block's
+     * total: End of Day documents picked with the aggregateSummaries rule (per-store documents
+     * win over legacy ones, which count only for the primary branch), plus today's live
+     * transactions when the period includes today. Null when no documents are held for the
+     * month shown.
+     */
+    private fun periodSalesForBranch(section: Section, branch: String): Pair<KindSales, KindSales>? {
+        val docs: List<Map<String, Any?>>
+        val startDate: String
+        val endDate: String
+        val includeToday: Boolean
+        if (section == Section.MONTHLY && monthlyMonth != currentMonth()) {
+            if (monthlyDocsMonth != monthlyMonth) return null
+            docs = monthlyDocs
+            startDate = firstDayOfMonth(monthlyMonth)
+            endDate = lastDayOfMonth(monthlyMonth)
+            includeToday = false
+        } else {
+            docs = summaryCache
+            startDate = if (section == Section.MONTHLY) firstDayOfMonth(monthlyMonth) else firstDayOfYear()
+            endDate = yesterday()
+            includeToday = true
+        }
+
+        val byDate = mutableMapOf<String, Map<String, Any?>>()
+        val legacyByDate = mutableMapOf<String, Map<String, Any?>>()
+        for (doc in docs) {
+            val date = doc["date"] as? String ?: continue
+            if (date < startDate || date > endDate) continue
+            val location = doc["storeLocation"] as? String
+            if (location.isNullOrBlank()) {
+                if (branch == primaryName && !legacyByDate.containsKey(date)) legacyByDate[date] = doc
+            } else if (location == branch) {
+                byDate[date] = doc
+            }
+        }
+        for ((date, doc) in legacyByDate) {
+            if (!byDate.containsKey(date)) byDate[date] = doc
+        }
+
+        var devices = KindSales()
+        var accessories = KindSales()
+        for (doc in byDate.values) {
+            val salesSummary = doc["salesSummary"] as? Map<*, *>
+            devices += KindSales.from(
+                DailySummaryCalculator.parseSalesSummary(salesSummary?.get("devices") as? Map<*, *>)
+            )
+            accessories += KindSales.from(
+                DailySummaryCalculator.parseSalesSummary(salesSummary?.get("accessories") as? Map<*, *>)
+            )
+        }
+        if (includeToday) {
+            devices += KindSales.from(DailySummaryCalculator.processDeviceSales(
+                todayDeviceTx.filter { branchKey(it["userLocation"] as? String) == branch }
+            ))
+            accessories += KindSales.from(DailySummaryCalculator.processAccessorySales(
+                todayAccessoryTx.filter { branchKey(it["userLocation"] as? String) == branch }
+            ))
+        }
+        return devices to accessories
     }
 
     // ============================================================================
@@ -974,33 +1085,23 @@ class OverviewActivity : AppCompatActivity() {
         val emptyText = view.findViewById<TextView>(R.id.salesEmpty)
         val scroll = view.findViewById<View>(R.id.salesScroll)
 
-        val btnDevices = view.findViewById<MaterialButton>(R.id.btnSalesDevices)
-        val btnAccessories = view.findViewById<MaterialButton>(R.id.btnSalesAccessories)
+        val btnDevices = view.findViewById<View>(R.id.tabSalesDevices)
+        val btnAccessories = view.findViewById<View>(R.id.tabSalesAccessories)
 
-        // Same selected / unselected look as the End of Day report's Detail / Summary toggle
-        fun styleToggle(button: MaterialButton, selected: Boolean) {
-            if (selected) {
-                button.backgroundTintList = android.content.res.ColorStateList.valueOf(
-                    ContextCompat.getColor(this, R.color.techcity_blue)
-                )
-                button.setTextColor(ContextCompat.getColor(this, R.color.white))
-                button.strokeWidth = 0
-            } else {
-                button.backgroundTintList = android.content.res.ColorStateList.valueOf(
-                    ContextCompat.getColor(this, android.R.color.transparent)
-                )
-                button.setTextColor(ContextCompat.getColor(this, R.color.techcity_blue))
-                button.strokeWidth = (1 * resources.displayMetrics.density).toInt()
-                button.strokeColor = android.content.res.ColorStateList.valueOf(
-                    ContextCompat.getColor(this, R.color.techcity_blue)
-                )
-            }
+        // Selected tab: blue text and underline; the other: gray text over a light divider
+        fun styleTab(textId: Int, lineId: Int, selected: Boolean) {
+            view.findViewById<TextView>(textId).setTextColor(
+                ContextCompat.getColor(this, if (selected) R.color.techcity_blue else R.color.gray)
+            )
+            view.findViewById<View>(lineId).setBackgroundColor(
+                ContextCompat.getColor(this, if (selected) R.color.techcity_blue else R.color.light_gray)
+            )
         }
 
         // Fill the list with either the devices or the accessories
         fun showSales(showDevices: Boolean) {
-            styleToggle(btnDevices, showDevices)
-            styleToggle(btnAccessories, !showDevices)
+            styleTab(R.id.tabSalesDevicesText, R.id.tabSalesDevicesLine, showDevices)
+            styleTab(R.id.tabSalesAccessoriesText, R.id.tabSalesAccessoriesLine, !showDevices)
             val shown = if (showDevices) devices else accessories
             rows.removeAllViews()
             scroll.scrollTo(0, 0)
@@ -1028,6 +1129,55 @@ class OverviewActivity : AppCompatActivity() {
         btnDevices.setOnClickListener { showSales(true) }
         btnAccessories.setOnClickListener { showSales(false) }
         showSales(devices.isNotEmpty() || accessories.isEmpty())
+
+        AlertDialog.Builder(this)
+            .setView(view)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    /**
+     * Dialog for one branch and the period the Monthly or Yearly block shows: Device Sales and
+     * Accessory Sales, each broken down by purchase type, and their total. Built from the
+     * figures already loaded; a snapshot of the moment it opens.
+     */
+    private fun showPeriodSalesBreakdown(section: Section, location: StoreLocationHelper.StoreLocationOption) {
+        if (sectionStates[section] != SectionState.CONTENT) return
+        val (devices, accessories) = periodSalesForBranch(section, location.name) ?: return
+        val display = StoreLocationHelper.getDisplayName(location.name)
+
+        val view = layoutInflater.inflate(R.layout.dialog_overview_period_sales, null)
+        view.findViewById<TextView>(R.id.periodSalesTitle).text = if (section == Section.MONTHLY) {
+            "Monthly Sales (${formatMonthAbbreviation(monthlyMonth)} ${monthlyMonth.substring(0, 4)}) — $display"
+        } else {
+            "Yearly Sales (${todayDate.substring(0, 4)}) — $display"
+        }
+
+        fun fillLines(container: LinearLayout, sales: KindSales) {
+            val lines = listOf(
+                "Cash Sale" to sales.cash,
+                "Home Credit Sale" to sales.homeCredit,
+                "Skyro Sale" to sales.skyro,
+                "Salmon Sale" to sales.salmon,
+                "In-House Sale" to sales.inHouse
+            )
+            for ((label, line) in lines) {
+                val row = layoutInflater.inflate(R.layout.item_overview_period_sale_line, container, false)
+                row.findViewById<TextView>(R.id.lineLabel).text = "$label (${formatCount(line.count)})"
+                // Share of this section's total (device or accessory)
+                row.findViewById<TextView>(R.id.linePercent).text = formatPercent(line.amount, sales.total)
+                row.findViewById<TextView>(R.id.lineAmount).text = formatCurrency(line.amount)
+                container.addView(row)
+            }
+        }
+
+        view.findViewById<TextView>(R.id.periodDeviceLabel).text = "Device Sales (${formatCount(devices.count)})"
+        view.findViewById<TextView>(R.id.periodDeviceValue).text = formatCurrency(devices.total)
+        fillLines(view.findViewById(R.id.periodDeviceLines), devices)
+        view.findViewById<TextView>(R.id.periodAccessoryLabel).text = "Accessory Sales (${formatCount(accessories.count)})"
+        view.findViewById<TextView>(R.id.periodAccessoryValue).text = formatCurrency(accessories.total)
+        fillLines(view.findViewById(R.id.periodAccessoryLines), accessories)
+        view.findViewById<TextView>(R.id.periodTotalValue).text = formatCurrency(devices.total + accessories.total)
 
         AlertDialog.Builder(this)
             .setView(view)
@@ -1101,15 +1251,17 @@ class OverviewActivity : AppCompatActivity() {
                     TransitionManager.beginDelayedTransition(card as android.view.ViewGroup, AutoTransition().setDuration(150))
                     blocks.forEach { (s, b) -> applyExpansion(b, s == next) }
                 }
-                if (section == Section.DAILY) {
-                    // Long press the Daily block (header or expanded rows) for the sales breakdown
-                    val openBreakdown = View.OnLongClickListener {
+                // Long press a block (header or expanded rows) for its sales breakdown
+                val openBreakdown = View.OnLongClickListener {
+                    if (section == Section.DAILY) {
                         showDailySalesBreakdown(location)
-                        true
+                    } else {
+                        showPeriodSalesBreakdown(section, location)
                     }
-                    block.findViewById<View>(R.id.periodHeader).setOnLongClickListener(openBreakdown)
-                    block.findViewById<View>(R.id.periodContent).setOnLongClickListener(openBreakdown)
+                    true
                 }
+                block.findViewById<View>(R.id.periodHeader).setOnLongClickListener(openBreakdown)
+                block.findViewById<View>(R.id.periodContent).setOnLongClickListener(openBreakdown)
             }
             container.addView(card)
         }
@@ -1258,6 +1410,9 @@ class OverviewActivity : AppCompatActivity() {
     private fun formatCurrency(amount: Double): String {
         return String.format(Locale.US, "₱%,.2f", amount)
     }
+
+    /** Number of sales with thousands separators, e.g. 1,234. */
+    private fun formatCount(count: Int): String = String.format(Locale.US, "%,d", count)
 
     /** Share of the period total, whole percent (0% when there are no sales). */
     private fun formatPercent(amount: Double, total: Double): String {
